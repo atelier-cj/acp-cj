@@ -389,23 +389,34 @@ public class AcpAgent {
             if (s.cancelFlag.load()) { s.cancelFlag.store(false) }
             let pc = PromptContext(s.sessionId, s.cwd, params.prompt, { u => this.sessionUpdate(s.sessionId, u) },
                 s.cancelFlag, { => this.clientCapabilities })
-            let resp = try {
-                handler(pc)
+            // 处理器异常**必须变成错误响应**，不能让它逃逸：异步分发没有兜底 try/catch，
+            // 一旦逃出去 complete/fail 都不会被调用，客户端只会等到 prompt 超时
+            // （表现为「点了没反应」，且对端拿不到任何原因）。协议里 prompt 的失败本来就
+            // 该用 JSON-RPC error 表达（stopReason 没有 error 这一档，refusal 专指内容拒答）。
+            var resp: ?PromptResponse = None
+            try {
+                resp = Some(handler(pc))
             } catch (e: Exception) {
-                // 处理器异常若直接逃逸：complete/fail 都不会被调用 → 客户端一直等到 prompt 超时
-                // （表现为「点了没反应」），且没有任何线索。先留痕（会话/请求上下文）再原样上抛，
-                // 控制流与响应语义保持不变。
                 eprintln("[acp-cj] prompt handler failed (session '${s.sessionId}'): " + e.toString())
-                throw e
+                // 异常文本优先用处理器给的 message（宿主据此定位）；message 常为空
+                // （FS/Socket 类异常），退回 toString —— 只回空串等于没给原因。
+                let detail = e.message
+                let text = if (detail == "") { e.toString() } else { detail }
+                s.cancelFlag.store(false)
+                fail(JsonRpcError(INTERNAL_ERROR, text))
             }
-            // 若回合结束时取消标志仍为真，且处理器返回 end_turn，统一转为 cancelled
-            let finalResp = if (s.cancelFlag.load() && resp.stopReason == StopReasonEndTurn) {
-                PromptResponse(StopReasonCancelled)
-            } else {
-                resp
+            match (resp) {
+                case Some(r) =>
+                    // 若回合结束时取消标志仍为真，且处理器返回 end_turn，统一转为 cancelled
+                    let finalResp = if (s.cancelFlag.load() && r.stopReason == StopReasonEndTurn) {
+                        PromptResponse(StopReasonCancelled)
+                    } else {
+                        r
+                    }
+                    s.cancelFlag.store(false)
+                    complete(JsonValue.fromObject(finalResp))
+                case None => ()
             }
-            s.cancelFlag.store(false)
-            complete(JsonValue.fromObject(finalResp))
         }
         if (let Some(k) <- reqKey) {
             synchronized(this.sessionLock) { this.activePrompts.remove(k) }
