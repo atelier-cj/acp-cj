@@ -94,6 +94,46 @@ public func agent_prompt_unknown_session_errors() {
     agent.close()
 }
 
+// 处理器抛异常 → 必须是**错误响应**，不是 hang、也不是伪造的 stopReason。
+// 异步分发没有兜底 try/catch：异常若逃逸，complete/fail 都不会被调用，
+// 客户端只能等到超时（现象是「点了没反应」，且拿不到任何原因）。
+@Test
+public func agent_prompt_handlerErrorReturnsErrorResponse() {
+    let pair = PipePair()
+    // 可变状态用引用类型承载（闭包捕获）
+    let first = ArrayList<Bool>([true])
+    let agent = AcpAgent(pair.b(), "test-agent", "0.1.0")
+    agent.setPromptHandler({ ctx =>
+        if (first[0]) {
+            first[0] = false
+            throw Exception("provider exploded")
+        }
+        ctx.emit(SessionUpdate.agentMessage("ok"))
+        PromptResponse(StopReasonEndTurn)
+    })
+    agent.start()
+    let client = AcpClient(pair.a())
+    client.connect(Implementation("test-client", "1.0.0"), ClientCapabilities())
+    let sessionId = match (client.newSession("/tmp/proj")) {
+        case Result.Ok(resp) => resp.sessionId
+        case Result.Err(e) => return @Fail("newSession failed: ${e}")
+    }
+    // 第一次：错误响应，code 为 INTERNAL_ERROR，文本带处理器给的说明
+    match (client.promptText(sessionId, "boom", timeout: 10 * Duration.second)) {
+        case Result.Ok(_) => @Fail("handler exception must surface as an error response")
+        case Result.Err(e) =>
+            @Expect(e.contains("-32603"), true)
+            @Expect(e.contains("provider exploded"), true)
+    }
+    // 第二次：同一会话仍可用（锁、取消标志都已恢复）
+    match (client.promptText(sessionId, "again", timeout: 10 * Duration.second)) {
+        case Result.Ok(resp) => @Expect(resp.stopReason, StopReasonEndTurn)
+        case Result.Err(e) => @Fail("session must stay usable after a handler error: ${e}")
+    }
+    client.close()
+    agent.close()
+}
+
 @Test
 public func agent_cancel_prompt_returns_cancelled() {
     let pair = PipePair()
