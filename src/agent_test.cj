@@ -441,7 +441,10 @@ public func agent_cancel_request_by_id() {
 public func session_store_persist_roundtrip() {
     let path = "/tmp/session-store-test.json"
     let store = SessionStore(path)
-    store.upsert(SessionRecord("sess_1", "/proj/a", "backend_1", title: Some("proj a")))
+    let r1 = SessionRecord("sess_1", "/proj/a", "backend_1", title: Some("proj a"))
+    r1.createdAt = "2026-12-08T10:00:00Z"
+    r1.updatedAt = "2026-12-08T12:34:56Z"
+    store.upsert(r1)
     store.upsert(SessionRecord("sess_2", "/proj/b", "backend_2"))
 
     // 重新加载（模拟重启）应能恢复
@@ -453,7 +456,12 @@ public func session_store_persist_roundtrip() {
     @Expect(rec.cwd, "/proj/a")
     @Expect(rec.backendSessionId, "backend_1")
     @Expect(rec.title, Some("proj a"))
+    // 最近活动时间要随映射一起 roundtrip（session/list 的排序键）
+    @Expect(rec.createdAt, "2026-12-08T10:00:00Z")
+    @Expect(rec.updatedAt, "2026-12-08T12:34:56Z")
     @Expect(store2.list().size, 2)
+    // 旧映射文件没有 updatedAt 键：反序列化保持空串（调用方回退 createdAt），不能整条丢失
+    @Expect(store2.get("sess_2").getOrThrow().updatedAt, "")
 
     // 删除后持久化
     store2.delete("sess_1")

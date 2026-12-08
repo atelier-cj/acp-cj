@@ -17,6 +17,10 @@ public class SessionRecord <: JsonSerializable & JsonDeserializable<SessionRecor
     public var backendSessionId: String = ""
     public var title: ?String = None
     public var createdAt: String = ""
+    // 最近活动时间（ISO 8601，UTC）。session/list 的排序键与分页游标都取自它：
+    // 不能拿 createdAt 排序（旧会话会被永远排在后面），也不该临时去读会话库。
+    // 旧映射文件没有这个键 → 反序列化保持默认空串，由调用方回退到 createdAt。
+    public var updatedAt: String = ""
     public init() {}
     public init(sessionId: String, cwd: String, backendSessionId: String, title!: ?String = None) {
         this.sessionId = sessionId
@@ -31,6 +35,7 @@ public class SessionRecord <: JsonSerializable & JsonDeserializable<SessionRecor
         w.writeName("backendSessionId").writeValue(this.backendSessionId)
         if (let Some(v) <- this.title) { w.writeName("title").writeValue(v) }
         w.writeName("createdAt").writeValue(this.createdAt)
+        w.writeName("updatedAt").writeValue(this.updatedAt)
         w.endObject()
     }
     public static func fromJson(r: JsonReader): SessionRecord {
@@ -40,7 +45,8 @@ public class SessionRecord <: JsonSerializable & JsonDeserializable<SessionRecor
             ("cwd", {=> res.cwd = r.readValue<String>()}),
             ("backendSessionId", {=> res.backendSessionId = r.readValue<String>()}),
             ("title", {=> res.title = r.readValue<Option<String>>()}),
-            ("createdAt", {=> res.createdAt = r.readValue<String>()})
+            ("createdAt", {=> res.createdAt = r.readValue<String>()}),
+            ("updatedAt", {=> res.updatedAt = r.readValue<String>()})
         )
         res
     }
